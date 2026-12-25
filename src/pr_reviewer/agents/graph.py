@@ -37,8 +37,11 @@ Rules:
 - Drop any finding that is a false positive or lacks concrete impact.
 - Keep only high-signal, actionable findings (confidence >= 0.65).
 - For every kept finding, explain the problem clearly in `body` AND provide a concrete corrected code snippet in `fix_code`.
-- Always provide 2 to 4 practical `recommendations` (architecture, error handling, edge-case tests, or maintainability improvements) even if no critical bugs were found.
-- Assign an overall `quality_score` from 1 (critical issues) to 10 (production-ready).
+- Always provide 2 to 4 practical `recommendations` (architecture, error handling, edge-case tests, or maintainability improvements).
+- Assign `quality_score` (1 to 10) and `merge_risk` ("Low", "Medium", "High", or "Do Not Merge").
+- Generate a clean `pr_description` (Title + Summary + Key Changes) ready to paste on GitHub.
+- Generate a 2 to 4 item `merge_checklist` (pre-merge verification steps).
+- Generate ready-to-run `unit_tests` (pytest for Python or jest/vitest for JS/TS) that test the changed behavior and catch the detected bugs/edge cases.
 - Write a crisp 2-3 sentence PR summary.
 """
 
@@ -54,6 +57,10 @@ class CriticOutput(BaseModel):
 
     summary: str
     quality_score: int = Field(default=8, ge=1, le=10)
+    merge_risk: str = "Low"
+    pr_description: str = ""
+    merge_checklist: list[str] = Field(default_factory=list)
+    unit_tests: str = ""
     comments: list[ReviewComment] = Field(default_factory=list)
     recommendations: list[str] = Field(default_factory=list)
 
@@ -71,6 +78,10 @@ class ReviewGraphState(TypedDict):
     final_comments: list[ReviewComment]
     recommendations: list[str]
     quality_score: int
+    merge_risk: str
+    generated_pr_description: str
+    merge_checklist: list[str]
+    unit_tests: str
     summary: str
 
 
@@ -183,6 +194,10 @@ def build_review_graph(
         return {
             "summary": result.summary,
             "quality_score": result.quality_score,
+            "merge_risk": result.merge_risk,
+            "generated_pr_description": result.pr_description,
+            "merge_checklist": result.merge_checklist,
+            "unit_tests": result.unit_tests,
             "final_comments": valid_comments,
             "recommendations": result.recommendations,
         }
@@ -222,6 +237,10 @@ def run_pr_review(
         "final_comments": [],
         "recommendations": [],
         "quality_score": 8,
+        "merge_risk": "Low",
+        "generated_pr_description": "",
+        "merge_checklist": [],
+        "unit_tests": "",
         "summary": "",
     }
     final_state = app.invoke(initial_state)
@@ -230,6 +249,10 @@ def run_pr_review(
         pr_number=pr_number,
         summary=final_state["summary"],
         quality_score=final_state.get("quality_score", 8),
+        merge_risk=final_state.get("merge_risk", "Low"),
+        pr_description=final_state.get("generated_pr_description", ""),
+        merge_checklist=final_state.get("merge_checklist", []),
+        unit_tests=final_state.get("unit_tests", ""),
         comments=final_state["final_comments"],
         recommendations=final_state.get("recommendations", []),
         retrieved_contexts=len(final_state["retrieved_contexts"]),

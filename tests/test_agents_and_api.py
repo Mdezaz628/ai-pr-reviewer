@@ -7,13 +7,13 @@ import hmac
 import json
 from fastapi.testclient import TestClient
 
-from pr_reviewer.agents.architecture import analyze_repo_architecture
 from pr_reviewer.agents.diff_parser import parse_unified_diff
 from pr_reviewer.agents.graph import AuditOutput, CriticOutput, run_pr_review
+from pr_reviewer.agents.security_scanner import scan_repo_security
 from pr_reviewer.api import app, parse_pr_url, parse_repo_identifier
 from pr_reviewer.config import get_settings
 from pr_reviewer.github.client import verify_webhook_signature
-from pr_reviewer.models import ArchitectureAnalysis, ArchitectureModule, AuditFinding, ReviewComment, Severity
+from pr_reviewer.models import AuditFinding, RepoSecurityReport, ReviewComment, Severity
 
 
 class MockLLMClient:
@@ -145,26 +145,25 @@ def test_parse_pr_url() -> None:
     assert parse_repo_identifier("https://github.com/Mdezaz628/ai-pr-reviewer") == "Mdezaz628/ai-pr-reviewer"
 
 
-def test_architecture_analyzer() -> None:
+def test_repo_security_scanner() -> None:
     class FakeGH:
         def fetch_repo_tree(self, repo: str, max_paths: int = 200):
-            return ["src/api.py", "README.md"]
+            return ["src/config.py"]
 
         def fetch_file_text(self, repo: str, path: str, max_chars: int = 4000):
-            return "# Demo Repo"
+            return 'API_KEY = "AIzaSyD-123456789012345678901234567890123"'
 
-    class FakeArchLLM:
+    class FakeSecLLM:
         def generate_structured(self, system_prompt, user_prompt, response_model):
-            return ArchitectureAnalysis(
+            return RepoSecurityReport(
                 repo="acme/demo",
-                overview="FastAPI service",
-                tech_stack=["Python", "FastAPI"],
-                mermaid_diagram='flowchart TD\n  A["API"] --> B["DB"]',
-                modules=[ArchitectureModule(name="API", path="src/api.py", role="HTTP server")],
-                recommendations=["Add rate limiting."],
+                security_grade="D",
+                summary="Hardcoded API key found.",
+                issues=[],
+                recommendations=["Use environment variables."],
             )
 
-    res = analyze_repo_architecture(repo="acme/demo", llm=FakeArchLLM(), gh=FakeGH())
-    assert res.repo == "acme/demo"
-    assert res.mermaid_diagram.startswith("flowchart TD")
-    assert len(res.recommendations) == 1
+    report = scan_repo_security(repo="acme/demo", llm=FakeSecLLM(), gh=FakeGH())
+    assert report.repo == "acme/demo"
+    assert report.security_grade == "D"
+    assert any(i.category == "secrets" for i in report.issues)

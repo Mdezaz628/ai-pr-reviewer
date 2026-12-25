@@ -82,6 +82,10 @@ class ReviewResult(BaseModel):
     pr_number: int | None = None
     summary: str
     quality_score: int = Field(default=8, ge=1, le=10)
+    merge_risk: str = Field(default="Low", description="Low, Medium, High, or Do Not Merge")
+    pr_description: str = Field(default="", description="Ready-to-paste GitHub PR title and description.")
+    merge_checklist: list[str] = Field(default_factory=list, description="Pre-merge QA checklist.")
+    unit_tests: str = Field(default="", description="Ready-to-run unit tests covering the diff/bugs.")
     comments: list[ReviewComment] = Field(default_factory=list)
     recommendations: list[str] = Field(
         default_factory=list,
@@ -90,22 +94,23 @@ class ReviewResult(BaseModel):
     retrieved_contexts: int = 0
 
 
-class ArchitectureModule(BaseModel):
-    """A key component or module in a repository."""
+class SecurityIssue(BaseModel):
+    """A security or secret-leak finding in a repository."""
 
-    name: str
-    path: str
-    role: str
+    file_path: str
+    severity: Severity
+    category: str
+    title: str
+    description: str
+    fix: str
 
 
-class ArchitectureAnalysis(BaseModel):
-    """Structured architecture breakdown and Mermaid diagram for a repository."""
+class RepoSecurityReport(BaseModel):
+    """Security & secrets audit report for a GitHub repository."""
 
     repo: str
-    overview: str
-    tech_stack: list[str] = Field(default_factory=list)
-    mermaid_diagram: str = Field(
-        description="Valid Mermaid flowchart TD or flowchart LR diagram without markdown fences."
-    )
-    modules: list[ArchitectureModule] = Field(default_factory=list)
+    security_grade: str = Field(description="Grade A, B, C, D, or F")
+    summary: str
+    files_scanned: int = 0
+    issues: list[SecurityIssue] = Field(default_factory=list)
     recommendations: list[str] = Field(default_factory=list)

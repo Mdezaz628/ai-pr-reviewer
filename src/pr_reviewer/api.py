@@ -8,16 +8,16 @@ from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
-from pr_reviewer.agents.architecture import analyze_repo_architecture
 from pr_reviewer.agents.diff_parser import parse_unified_diff
 from pr_reviewer.agents.graph import run_pr_review
 from pr_reviewer.agents.llm import GeminiLLMClient
+from pr_reviewer.agents.security_scanner import scan_repo_security
 from pr_reviewer.config import Settings, get_settings
 from pr_reviewer.github.client import GitHubClient, verify_webhook_signature
 from pr_reviewer.indexing.chunker import chunk_directory
 from pr_reviewer.indexing.embeddings import GeminiEmbedder
 from pr_reviewer.indexing.qdrant_store import QdrantCodeStore
-from pr_reviewer.models import ArchitectureAnalysis, ReviewResult
+from pr_reviewer.models import RepoSecurityReport, ReviewResult
 from pr_reviewer.ui import INDEX_HTML
 
 PR_URL_RE = re.compile(r"github\.com/([^/]+/[^/]+)/pull/(\d+)")
@@ -79,8 +79,8 @@ def parse_repo_identifier(repo_or_url: str) -> str:
     raise HTTPException(status_code=400, detail="Invalid GitHub repo URL. Expected https://github.com/owner/repo")
 
 
-class ArchitectureRequest(BaseModel):
-    """Request body for generating a repository architecture diagram."""
+class SecurityScanRequest(BaseModel):
+    """Request body for running a repository security & secrets scan."""
 
     repo_url: str
 
@@ -211,9 +211,9 @@ def review_pr(req: ManualReviewRequest) -> ReviewResult:
     return result
 
 
-@app.post("/architecture", response_model=ArchitectureAnalysis)
-def generate_architecture(req: ArchitectureRequest) -> ArchitectureAnalysis:
-    """Analyze any GitHub repository URL and return an ArchitectureAnalysis with Mermaid diagram."""
+@app.post("/security-scan", response_model=RepoSecurityReport)
+def security_scan(req: SecurityScanRequest) -> RepoSecurityReport:
+    """Scan a GitHub repository for leaked secrets and security vulnerabilities."""
     settings = get_settings()
     if not settings.gemini_api_key:
         raise HTTPException(status_code=400, detail="GEMINI_API_KEY is required.")
@@ -221,7 +221,7 @@ def generate_architecture(req: ArchitectureRequest) -> ArchitectureAnalysis:
     repo = parse_repo_identifier(req.repo_url)
     gh = GitHubClient(token=settings.github_token)
     llm = GeminiLLMClient(api_key=settings.gemini_api_key, model=settings.gemini_model)
-    return analyze_repo_architecture(repo=repo, llm=llm, gh=gh)
+    return scan_repo_security(repo=repo, llm=llm, gh=gh)
 
 
 @app.post("/webhook")

@@ -1,12 +1,11 @@
-"""Modern single-page Web UI served at GET / with PR Reviewer & Repo Architecture Diagram."""
+"""Modern single-page Web UI served at GET / with PR Review, Unit Tests, PR Checklist & Repo Security Scanner."""
 
-INDEX_HTML = """<!DOCTYPE html>
+INDEX_HTML = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Autonomous Multi-Agent PR Reviewer</title>
-  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
   <style>
     :root {
       --bg: #070b14;
@@ -82,7 +81,7 @@ INDEX_HTML = """<!DOCTYPE html>
     }
     h1 { margin: 0 0 6px; font-size: 1.6rem; }
     h2 { margin: 0 0 12px; font-size: 1.2rem; }
-    h3 { margin: 16px 0 8px; font-size: 1rem; color: var(--text); }
+    h3 { margin: 18px 0 8px; font-size: 1rem; color: var(--text); }
     .subtitle { color: var(--muted); font-size: 0.92rem; margin-bottom: 18px; }
     label { display: block; font-weight: 600; margin-bottom: 6px; font-size: 0.88rem; color: var(--muted); }
     input[type="text"], textarea {
@@ -159,6 +158,12 @@ INDEX_HTML = """<!DOCTYPE html>
       border: 1px solid rgba(46,213,115,0.35);
       padding: 4px 12px; border-radius: 999px; font-weight: 700; font-size: 0.85rem;
     }
+    .risk-pill {
+      display: inline-flex; align-items: center;
+      background: rgba(79,140,255,0.14); color: var(--accent);
+      border: 1px solid rgba(79,140,255,0.35);
+      padding: 4px 12px; border-radius: 999px; font-weight: 700; font-size: 0.85rem;
+    }
     pre.code-fix {
       background: #060911;
       border: 1px solid var(--border);
@@ -168,39 +173,18 @@ INDEX_HTML = """<!DOCTYPE html>
       font-size: 0.83rem;
       color: #a9f5c8;
       margin: 8px 0 0;
+      white-space: pre-wrap;
     }
-    .rec-list { margin: 8px 0 0; padding-left: 18px; color: var(--text); }
-    .rec-list li { margin-bottom: 6px; }
-    .pill {
-      display: inline-block;
-      background: var(--surface-2);
-      border: 1px solid var(--border);
-      border-radius: 999px;
-      padding: 3px 10px;
-      font-size: 0.8rem;
-      margin: 4px 6px 0 0;
-      color: var(--accent);
-    }
-    .modules-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-      gap: 12px;
-      margin-top: 10px;
-    }
-    .module-box {
+    .pr-box {
       background: #0a0f1d;
       border: 1px solid var(--border);
       border-radius: 8px;
-      padding: 12px;
+      padding: 14px;
+      white-space: pre-wrap;
+      font-size: 0.9rem;
     }
-    .mermaid-wrap {
-      background: #0a0f1d;
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 16px;
-      overflow-x: auto;
-      text-align: center;
-    }
+    .rec-list { margin: 8px 0 0; padding-left: 18px; color: var(--text); }
+    .rec-list li { margin-bottom: 6px; }
     .error { color: var(--critical); margin-top: 12px; font-weight: 500; }
     .ok { color: var(--ok); font-weight: 600; }
     code { background: #1a233d; padding: 2px 6px; border-radius: 4px; font-size: 0.86em; }
@@ -215,7 +199,7 @@ INDEX_HTML = """<!DOCTYPE html>
       </div>
       <div class="nav-btns">
         <button id="navReview" class="nav-btn active" type="button" onclick="switchView('review')">PR &amp; Diff Reviewer</button>
-        <button id="navArch" class="nav-btn" type="button" onclick="switchView('arch')">Architecture Diagram</button>
+        <button id="navSec" class="nav-btn" type="button" onclick="switchView('sec')">Repo Security Scanner</button>
       </div>
     </div>
   </header>
@@ -225,7 +209,7 @@ INDEX_HTML = """<!DOCTYPE html>
     <section id="view-review">
       <div class="card">
         <h1>AI Code &amp; PR Review</h1>
-        <div class="subtitle">3-Agent LangGraph Pipeline (Context Retriever &rarr; Security Auditor &rarr; Solution &amp; Critic)</div>
+        <div class="subtitle">3-Agent LangGraph Pipeline + Auto Unit Tests + PR Description &amp; Merge Risk Checklist</div>
 
         <div class="tabs">
           <button class="tab active" type="button" onclick="switchMode('pr')">GitHub PR URL</button>
@@ -262,82 +246,81 @@ INDEX_HTML = """<!DOCTYPE html>
 
       <div id="resultCard" class="card hidden">
         <div class="row" style="margin-top:0; justify-content:space-between;">
-          <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
+          <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
             <h2 style="margin:0;">Review Result</h2>
             <span id="qualityBadge" class="score-pill">Score: 8/10</span>
+            <span id="riskBadge" class="risk-pill">Risk: Low</span>
           </div>
-          <div style="display:flex; gap:8px; flex-wrap:wrap;">
-            <button id="viewArchShortcutBtn" class="btn-ghost hidden" type="button" onclick="switchView('arch')">View Architecture Diagram</button>
-            <button class="btn-ghost" type="button" onclick="downloadMarkdownReport()">Download .md Report</button>
-          </div>
+          <button class="btn-ghost" type="button" onclick="downloadMarkdownReport()">Download .md Report</button>
         </div>
         <p id="summaryText" style="margin-top:12px;"></p>
 
         <h3>Detected Issues &amp; Suggested Fixes</h3>
         <div id="findingsList"></div>
 
+        <h3>AI-Generated Unit Tests</h3>
+        <div style="display:flex;justify-content:flex-end;margin-bottom:6px;">
+          <button class="btn-ghost" type="button" onclick="copyUnitTests(this)">Copy Tests</button>
+        </div>
+        <pre id="unitTestsBox" class="code-fix"></pre>
+
+        <h3>AI PR Description &amp; Merge Checklist</h3>
+        <div style="display:flex;justify-content:flex-end;margin-bottom:6px;">
+          <button class="btn-ghost" type="button" onclick="copyPrDesc(this)">Copy PR Description</button>
+        </div>
+        <div id="prDescBox" class="pr-box"></div>
+        <ul id="checklistBox" class="rec-list" style="margin-top:10px;"></ul>
+
         <h3>Recommended Improvements</h3>
         <ul id="recommendationsList" class="rec-list"></ul>
       </div>
     </section>
 
-    <!-- VIEW 2: REPO ARCHITECTURE DIAGRAM -->
-    <section id="view-arch" class="hidden">
+    <!-- VIEW 2: REPO SECURITY & SECRETS SCANNER -->
+    <section id="view-sec" class="hidden">
       <div class="card">
-        <h1>Repository Architecture Generator</h1>
-        <div class="subtitle">Paste any GitHub repository or PR URL to generate an interactive system architecture diagram &amp; tech breakdown.</div>
-        <label for="archRepoUrl">GitHub Repository or PR URL</label>
-        <input id="archRepoUrl" type="text" placeholder="https://github.com/Mdezaz628/ai-pr-reviewer" />
+        <h1>Repo Security &amp; Secrets Scanner</h1>
+        <div class="subtitle">Scan any GitHub repository for leaked API keys, SQLi/RCE patterns, and security misconfigurations.</div>
+        <label for="secRepoUrl">GitHub Repository or PR URL</label>
+        <input id="secRepoUrl" type="text" placeholder="https://github.com/Mdezaz628/ai-pr-reviewer" />
         <div class="row">
-          <button id="archBtn" class="btn" type="button" onclick="runArchitecture()">Generate Architecture Diagram</button>
-          <button class="btn-ghost" type="button" onclick="document.getElementById('archRepoUrl').value='https://github.com/Mdezaz628/ai-pr-reviewer'">Use This Repo</button>
+          <button id="secBtn" class="btn" type="button" onclick="runSecurityScan()">Run Security Scan</button>
+          <button class="btn-ghost" type="button" onclick="document.getElementById('secRepoUrl').value='https://github.com/Mdezaz628/ai-pr-reviewer'">Use This Repo</button>
         </div>
-        <div id="archStatus" class="error hidden"></div>
+        <div id="secStatus" class="error hidden"></div>
       </div>
 
-      <div id="archResultCard" class="card hidden">
+      <div id="secResultCard" class="card hidden">
         <div class="row" style="margin-top:0; justify-content:space-between;">
-          <h2 id="archRepoTitle" style="margin:0;">Architecture</h2>
-          <button class="btn-ghost" type="button" onclick="copyMermaid()">Copy Mermaid Code</button>
+          <h2 id="secRepoTitle" style="margin:0;">Security Report</h2>
+          <span id="secGradeBadge" class="score-pill">Grade: A</span>
         </div>
-        <p id="archOverview" style="margin-top:10px;"></p>
-        <div id="archTechStack"></div>
+        <p id="secSummary" style="margin-top:10px;"></p>
 
-        <h3>System Architecture Diagram</h3>
-        <div id="mermaidContainer" class="mermaid-wrap"></div>
+        <h3>Security Findings</h3>
+        <div id="secIssuesList"></div>
 
-        <h3>Key Modules</h3>
-        <div id="archModules" class="modules-grid"></div>
-
-        <h3>Architecture Recommendations</h3>
-        <ul id="archRecommendations" class="rec-list"></ul>
+        <h3>Hardening Recommendations</h3>
+        <ul id="secRecommendations" class="rec-list"></ul>
       </div>
     </section>
   </main>
 
   <script>
-    if (typeof mermaid !== 'undefined') {
-      mermaid.initialize({ startOnLoad: false, theme: 'dark', securityLevel: 'loose' });
-    }
-
     let mode = 'pr';
     let lastReviewData = null;
-    let lastMermaidCode = '';
 
     function switchView(view) {
       document.getElementById('view-review').classList.toggle('hidden', view !== 'review');
-      document.getElementById('view-arch').classList.toggle('hidden', view !== 'arch');
+      document.getElementById('view-sec').classList.toggle('hidden', view !== 'sec');
       document.getElementById('navReview').classList.toggle('active', view === 'review');
-      document.getElementById('navArch').classList.toggle('active', view === 'arch');
+      document.getElementById('navSec').classList.toggle('active', view === 'sec');
 
-      if (view === 'arch') {
-        const archInput = document.getElementById('archRepoUrl');
+      if (view === 'sec') {
+        const secInput = document.getElementById('secRepoUrl');
         const prVal = document.getElementById('prUrl').value.trim();
-        if (!archInput.value.trim()) {
-          archInput.value = prVal || 'https://github.com/Mdezaz628/ai-pr-reviewer';
-        }
-        if (document.getElementById('archResultCard').classList.contains('hidden')) {
-          runArchitecture();
+        if (!secInput.value.trim()) {
+          secInput.value = prVal || 'https://github.com/Mdezaz628/ai-pr-reviewer';
         }
       }
     }
@@ -363,8 +346,8 @@ INDEX_HTML = """<!DOCTYPE html>
         '+++ b/app.py',
         '@@ -10,2 +10,3 @@ def login(db, username, password):',
         '-    return db.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()',
-        '+    return db.execute(f"SELECT * FROM users WHERE username = \\'{username}\\'").fetchone()'
-      ].join('\\n');
+        '+    return db.execute(f"SELECT * FROM users WHERE username = \'{username}\'").fetchone()'
+      ].join('\n');
     }
 
     function loadDiffFile(event) {
@@ -415,12 +398,7 @@ INDEX_HTML = """<!DOCTYPE html>
 
       btn.disabled = true;
       btn.textContent = 'Analyzing with 3 AI Agents...';
-      document.getElementById('viewArchShortcutBtn').classList.add('hidden');
       try {
-        if (mode === 'pr' && payload.pr_url) {
-          document.getElementById('archRepoUrl').value = payload.pr_url;
-          runArchitecture();
-        }
         const res = await fetch('/review', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -431,6 +409,7 @@ INDEX_HTML = """<!DOCTYPE html>
 
         lastReviewData = data;
         document.getElementById('qualityBadge').textContent = `Quality Score: ${data.quality_score || 8}/10`;
+        document.getElementById('riskBadge').textContent = `Merge Risk: ${data.merge_risk || 'Low'}`;
         document.getElementById('summaryText').textContent = data.summary;
 
         const list = document.getElementById('findingsList');
@@ -463,20 +442,27 @@ INDEX_HTML = """<!DOCTYPE html>
           });
         }
 
+        document.getElementById('unitTestsBox').textContent =
+          data.unit_tests || '# No unit tests generated for this diff.';
+        document.getElementById('prDescBox').textContent =
+          data.pr_description || data.summary;
+
+        const chk = document.getElementById('checklistBox');
+        chk.innerHTML = '';
+        (data.merge_checklist || ['Run full test suite before merging.']).forEach(item => {
+          const li = document.createElement('li');
+          li.textContent = '[ ] ' + item;
+          chk.appendChild(li);
+        });
+
         const recList = document.getElementById('recommendationsList');
         recList.innerHTML = '';
-        const recs = data.recommendations && data.recommendations.length
-          ? data.recommendations
-          : ['Add unit tests covering edge cases for this change.'];
-        recs.forEach(r => {
+        (data.recommendations || ['Add unit tests covering edge cases.']).forEach(r => {
           const li = document.createElement('li');
           li.textContent = r;
           recList.appendChild(li);
         });
 
-        if (mode === 'pr') {
-          document.getElementById('viewArchShortcutBtn').classList.remove('hidden');
-        }
         resultCard.classList.remove('hidden');
       } catch (err) {
         status.textContent = 'Error: ' + err.message;
@@ -493,11 +479,19 @@ INDEX_HTML = """<!DOCTYPE html>
       }
     }
 
+    function copyUnitTests(btn) {
+      if (lastReviewData) copyText(lastReviewData.unit_tests || '', btn);
+    }
+
+    function copyPrDesc(btn) {
+      if (lastReviewData) copyText(lastReviewData.pr_description || '', btn);
+    }
+
     function downloadMarkdownReport() {
       if (!lastReviewData) return;
       const lines = [
         `# AI Code Review: ${lastReviewData.repo}`,
-        `**Quality Score:** ${lastReviewData.quality_score}/10`,
+        `**Quality Score:** ${lastReviewData.quality_score}/10 | **Merge Risk:** ${lastReviewData.merge_risk}`,
         '',
         '## Summary',
         lastReviewData.summary,
@@ -507,25 +501,28 @@ INDEX_HTML = """<!DOCTYPE html>
       (lastReviewData.comments || []).forEach((c, i) => {
         lines.push(`### ${i + 1}. [${c.severity.toUpperCase()}] ${c.title} (\`${c.file_path}:${c.line}\`)`);
         lines.push(c.body);
-        if (c.fix_code) lines.push('```\\n' + c.fix_code + '\\n```');
+        if (c.fix_code) lines.push('```\n' + c.fix_code + '\n```');
       });
+      if (lastReviewData.unit_tests) {
+        lines.push('', '## AI-Generated Unit Tests', '```\n' + lastReviewData.unit_tests + '\n```');
+      }
       lines.push('', '## Recommendations');
       (lastReviewData.recommendations || []).forEach(r => lines.push(`- ${r}`));
-      const blob = new Blob([lines.join('\\n')], { type: 'text/markdown' });
+      const blob = new Blob([lines.join('\n')], { type: 'text/markdown' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
       a.download = 'ai-code-review.md';
       a.click();
     }
 
-    async function runArchitecture() {
-      const btn = document.getElementById('archBtn');
-      const status = document.getElementById('archStatus');
-      const card = document.getElementById('archResultCard');
+    async function runSecurityScan() {
+      const btn = document.getElementById('secBtn');
+      const status = document.getElementById('secStatus');
+      const card = document.getElementById('secResultCard');
       status.classList.add('hidden');
       card.classList.add('hidden');
 
-      const repoUrl = document.getElementById('archRepoUrl').value.trim();
+      const repoUrl = document.getElementById('secRepoUrl').value.trim();
       if (!repoUrl) {
         status.textContent = 'Please enter a GitHub Repository or PR URL.';
         status.classList.remove('hidden');
@@ -533,39 +530,42 @@ INDEX_HTML = """<!DOCTYPE html>
       }
 
       btn.disabled = true;
-      btn.textContent = 'Generating Architecture Diagram...';
+      btn.textContent = 'Scanning Repo for Secrets & Vulnerabilities...';
       try {
-        const res = await fetch('/architecture', {
+        const res = await fetch('/security-scan', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ repo_url: repoUrl }),
         });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || 'Architecture generation failed');
+        if (!res.ok) throw new Error(data.detail || 'Security scan failed');
 
-        document.getElementById('archRepoTitle').textContent = `Architecture: ${data.repo}`;
-        document.getElementById('archOverview').textContent = data.overview;
-        document.getElementById('archTechStack').innerHTML = (data.tech_stack || [])
-          .map(t => `<span class="pill">${escapeHtml(t)}</span>`).join('');
+        document.getElementById('secRepoTitle').textContent = `Security Report: ${data.repo} (${data.files_scanned} files)`;
+        document.getElementById('secGradeBadge').textContent = `Security Grade: ${data.security_grade}`;
+        document.getElementById('secSummary').textContent = data.summary;
 
-        lastMermaidCode = data.mermaid_diagram || 'flowchart TD\\n  A["Repository"]';
-        const container = document.getElementById('mermaidContainer');
-        try {
-          const { svg } = await mermaid.render('archGraph_' + Date.now(), lastMermaidCode);
-          container.innerHTML = svg;
-        } catch (mErr) {
-          container.innerHTML = `<pre class="code-fix">${escapeHtml(lastMermaidCode)}</pre>`;
+        const list = document.getElementById('secIssuesList');
+        list.innerHTML = '';
+        if (!data.issues || data.issues.length === 0) {
+          list.innerHTML = '<p class="ok">No exposed secrets or critical security issues found!</p>';
+        } else {
+          data.issues.forEach(issue => {
+            const div = document.createElement('div');
+            div.className = 'finding ' + issue.severity;
+            div.innerHTML = `
+              <div>
+                <span class="badge ${issue.severity}">${issue.severity}</span>
+                <strong>${escapeHtml(issue.title)}</strong>
+                <span style="color:var(--muted)"> &middot; <code>${escapeHtml(issue.file_path)}</code> (${escapeHtml(issue.category)})</span>
+              </div>
+              <p style="margin:8px 0 4px">${escapeHtml(issue.description)}</p>
+              <p style="margin:0;color:var(--ok);font-size:0.88rem;"><strong>Fix:</strong> ${escapeHtml(issue.fix)}</p>
+            `;
+            list.appendChild(div);
+          });
         }
 
-        document.getElementById('archModules').innerHTML = (data.modules || []).map(m => `
-          <div class="module-box">
-            <strong>${escapeHtml(m.name)}</strong><br/>
-            <code>${escapeHtml(m.path)}</code>
-            <p style="margin:6px 0 0; font-size:0.86rem; color:var(--muted);">${escapeHtml(m.role)}</p>
-          </div>
-        `).join('');
-
-        const recList = document.getElementById('archRecommendations');
+        const recList = document.getElementById('secRecommendations');
         recList.innerHTML = '';
         (data.recommendations || []).forEach(r => {
           const li = document.createElement('li');
@@ -579,12 +579,8 @@ INDEX_HTML = """<!DOCTYPE html>
         status.classList.remove('hidden');
       } finally {
         btn.disabled = false;
-        btn.textContent = 'Generate Architecture Diagram';
+        btn.textContent = 'Run Security Scan';
       }
-    }
-
-    function copyMermaid() {
-      if (lastMermaidCode) navigator.clipboard.writeText(lastMermaidCode);
     }
   </script>
 </body>
