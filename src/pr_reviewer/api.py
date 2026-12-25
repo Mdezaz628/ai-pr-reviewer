@@ -8,6 +8,7 @@ from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
+from pr_reviewer.agents.architecture import analyze_repo_architecture
 from pr_reviewer.agents.diff_parser import parse_unified_diff
 from pr_reviewer.agents.graph import run_pr_review
 from pr_reviewer.agents.llm import GeminiLLMClient
@@ -16,10 +17,11 @@ from pr_reviewer.github.client import GitHubClient, verify_webhook_signature
 from pr_reviewer.indexing.chunker import chunk_directory
 from pr_reviewer.indexing.embeddings import GeminiEmbedder
 from pr_reviewer.indexing.qdrant_store import QdrantCodeStore
-from pr_reviewer.models import ReviewResult
+from pr_reviewer.models import ArchitectureAnalysis, ReviewResult
 from pr_reviewer.ui import INDEX_HTML
 
 PR_URL_RE = re.compile(r"github\.com/([^/]+/[^/]+)/pull/(\d+)")
+REPO_URL_RE = re.compile(r"github\.com/([^/]+/[^/#?]+)")
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +64,25 @@ def parse_pr_url(pr_url: str) -> tuple[str, int]:
     if not match:
         raise HTTPException(status_code=400, detail="Invalid GitHub PR URL. Expected https://github.com/owner/repo/pull/123")
     return match.group(1), int(match.group(2))
+
+
+def parse_repo_identifier(repo_or_url: str) -> str:
+    """Extract owner/repo from a GitHub URL or validate owner/repo string."""
+    cleaned = repo_or_url.strip().rstrip("/")
+    if cleaned.endswith(".git"):
+        cleaned = cleaned[:-4]
+    match = REPO_URL_RE.search(cleaned)
+    if match:
+        return match.group(1)
+    if "/" in cleaned and len(cleaned.split("/")) == 2:
+        return cleaned
+    raise HTTPException(status_code=400, detail="Invalid GitHub repo URL. Expected https://github.com/owner/repo")
+
+
+class ArchitectureRequest(BaseModel):
+    """Request body for generating a repository architecture diagram."""
+
+    repo_url: str
 
 
 def _build_code_store(settings: Settings) -> QdrantCodeStore | None:
@@ -188,6 +209,19 @@ def review_pr(req: ManualReviewRequest) -> ReviewResult:
         gh.post_pr_review(repo=repo, pr_number=pr_number, review=result, commit_id=commit_id)
 
     return result
+
+
+@app.post("/architecture", response_model=ArchitectureAnalysis)
+def generate_architecture(req: ArchitectureRequest) -> ArchitectureAnalysis:
+    """Analyze any GitHub repository URL and return an ArchitectureAnalysis with Mermaid diagram."""
+    settings = get_settings()
+    if not settings.gemini_api_key:
+        raise HTTPException(status_code=400, detail="GEMINI_API_KEY is required.")
+
+    repo = parse_repo_identifier(req.repo_url)
+    gh = GitHubClient(token=settings.github_token)
+    llm = GeminiLLMClient(api_key=settings.gemini_api_key, model=settings.gemini_model)
+    return analyze_repo_architecture(repo=repo, llm=llm, gh=gh)
 
 
 @app.post("/webhook")

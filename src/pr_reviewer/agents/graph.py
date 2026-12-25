@@ -31,13 +31,15 @@ Rules:
 """
 
 REVIEWER_SYSTEM_PROMPT = """You are a Principal Engineer acting as the final PR Review Critic.
-You receive raw findings from the Bug & Security Auditor.
+You receive raw findings from the Bug & Security Auditor plus the PR diff.
 
 Rules:
-- Drop any finding that is a false positive, nitpick, style suggestion, or lacks concrete impact.
+- Drop any finding that is a false positive or lacks concrete impact.
 - Keep only high-signal, actionable findings (confidence >= 0.65).
-- Rewrite each kept comment into a concise, constructive GitHub PR review comment with a clear fix.
-- Write a crisp 2-3 sentence PR summary highlighting overall risk and key findings (or confirming the PR looks clean).
+- For every kept finding, explain the problem clearly in `body` AND provide a concrete corrected code snippet in `fix_code`.
+- Always provide 2 to 4 practical `recommendations` (architecture, error handling, edge-case tests, or maintainability improvements) even if no critical bugs were found.
+- Assign an overall `quality_score` from 1 (critical issues) to 10 (production-ready).
+- Write a crisp 2-3 sentence PR summary.
 """
 
 
@@ -51,7 +53,9 @@ class CriticOutput(BaseModel):
     """Structured output schema for the Reviewer Critic agent."""
 
     summary: str
+    quality_score: int = Field(default=8, ge=1, le=10)
     comments: list[ReviewComment] = Field(default_factory=list)
+    recommendations: list[str] = Field(default_factory=list)
 
 
 class ReviewGraphState(TypedDict):
@@ -65,6 +69,8 @@ class ReviewGraphState(TypedDict):
     retrieved_contexts: list[RetrievedContext]
     audit_findings: list[AuditFinding]
     final_comments: list[ReviewComment]
+    recommendations: list[str]
+    quality_score: int
     summary: str
 
 
@@ -153,18 +159,15 @@ def build_review_graph(
 
     def reviewer_critic(state: ReviewGraphState) -> dict:
         findings = [f for f in state["audit_findings"] if f.confidence >= 0.65]
-        if not findings:
-            return {
-                "summary": "Automated multi-agent review completed: no critical bugs or security issues detected in this diff.",
-                "final_comments": [],
-            }
-
         changed_paths = {df.file_path for df in state["diff_files"]}
-        findings_json = "\n".join(f.model_dump_json() for f in findings)
+        findings_json = "\n".join(f.model_dump_json() for f in findings) if findings else "None"
+        diff_preview = _format_diff_for_prompt(state["diff_files"])[:5000]
+
         user_prompt = (
             f"Repository: {state['repo']}\n"
             f"PR Title: {state['pr_title']}\n"
             f"Changed files: {sorted(changed_paths)}\n\n"
+            f"Diff Preview:\n{diff_preview}\n\n"
             f"Candidate Findings:\n{findings_json}"
         )
         result = llm.generate_structured(
@@ -179,7 +182,9 @@ def build_review_graph(
         ]
         return {
             "summary": result.summary,
+            "quality_score": result.quality_score,
             "final_comments": valid_comments,
+            "recommendations": result.recommendations,
         }
 
     graph = StateGraph(ReviewGraphState)
@@ -215,6 +220,8 @@ def run_pr_review(
         "retrieved_contexts": [],
         "audit_findings": [],
         "final_comments": [],
+        "recommendations": [],
+        "quality_score": 8,
         "summary": "",
     }
     final_state = app.invoke(initial_state)
@@ -222,6 +229,8 @@ def run_pr_review(
         repo=repo,
         pr_number=pr_number,
         summary=final_state["summary"],
+        quality_score=final_state.get("quality_score", 8),
         comments=final_state["final_comments"],
+        recommendations=final_state.get("recommendations", []),
         retrieved_contexts=len(final_state["retrieved_contexts"]),
     )

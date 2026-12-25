@@ -65,6 +65,33 @@ class GitHubClient:
             resp.raise_for_status()
             return resp.json()
 
+    def fetch_repo_tree(self, repo: str, max_paths: int = 200) -> list[str]:
+        """Fetch the file tree of a GitHub repository's default branch."""
+        with httpx.Client(timeout=20.0) as client:
+            meta_resp = client.get(f"{self.base_url}/repos/{repo}", headers=self._headers())
+            meta_resp.raise_for_status()
+            default_branch = meta_resp.json().get("default_branch", "main")
+
+            tree_resp = client.get(
+                f"{self.base_url}/repos/{repo}/git/trees/{default_branch}",
+                headers=self._headers(),
+                params={"recursive": "1"},
+            )
+            tree_resp.raise_for_status()
+            tree_items = tree_resp.json().get("tree", [])
+            paths = [item["path"] for item in tree_items if item.get("type") == "blob"]
+            return paths[:max_paths]
+
+    def fetch_file_text(self, repo: str, path: str, max_chars: int = 4000) -> str:
+        """Fetch a raw text file (e.g. README.md, package.json) from a GitHub repo."""
+        url = f"{self.base_url}/repos/{repo}/contents/{path}"
+        headers = {**self._headers(), "Accept": "application/vnd.github.raw+json"}
+        with httpx.Client(timeout=20.0) as client:
+            resp = client.get(url, headers=headers)
+            if resp.status_code != 200:
+                return ""
+            return resp.text[:max_chars]
+
     def fetch_pr_files(self, repo: str, pr_number: int) -> list[DiffFile]:
         """Fetch changed files and patches for a PR."""
         url = f"{self.base_url}/repos/{repo}/pulls/{pr_number}/files"

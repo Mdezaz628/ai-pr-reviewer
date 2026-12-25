@@ -69,6 +69,10 @@ class ReviewComment(BaseModel):
     category: str
     title: str
     body: str
+    fix_code: str = Field(
+        default="",
+        description="Concrete corrected code snippet showing how to fix the issue.",
+    )
 
 
 class ReviewResult(BaseModel):
@@ -77,5 +81,31 @@ class ReviewResult(BaseModel):
     repo: str
     pr_number: int | None = None
     summary: str
+    quality_score: int = Field(default=8, ge=1, le=10)
     comments: list[ReviewComment] = Field(default_factory=list)
+    recommendations: list[str] = Field(
+        default_factory=list,
+        description="Actionable architectural, performance, or testing improvements.",
+    )
     retrieved_contexts: int = 0
+
+
+class ArchitectureModule(BaseModel):
+    """A key component or module in a repository."""
+
+    name: str
+    path: str
+    role: str
+
+
+class ArchitectureAnalysis(BaseModel):
+    """Structured architecture breakdown and Mermaid diagram for a repository."""
+
+    repo: str
+    overview: str
+    tech_stack: list[str] = Field(default_factory=list)
+    mermaid_diagram: str = Field(
+        description="Valid Mermaid flowchart TD or flowchart LR diagram without markdown fences."
+    )
+    modules: list[ArchitectureModule] = Field(default_factory=list)
+    recommendations: list[str] = Field(default_factory=list)

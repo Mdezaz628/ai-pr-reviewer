@@ -7,12 +7,13 @@ import hmac
 import json
 from fastapi.testclient import TestClient
 
+from pr_reviewer.agents.architecture import analyze_repo_architecture
 from pr_reviewer.agents.diff_parser import parse_unified_diff
 from pr_reviewer.agents.graph import AuditOutput, CriticOutput, run_pr_review
-from pr_reviewer.api import app, parse_pr_url
+from pr_reviewer.api import app, parse_pr_url, parse_repo_identifier
 from pr_reviewer.config import get_settings
 from pr_reviewer.github.client import verify_webhook_signature
-from pr_reviewer.models import AuditFinding, ReviewComment, Severity
+from pr_reviewer.models import ArchitectureAnalysis, ArchitectureModule, AuditFinding, ReviewComment, Severity
 
 
 class MockLLMClient:
@@ -141,3 +142,29 @@ def test_parse_pr_url() -> None:
     repo, pr_num = parse_pr_url("https://github.com/Mdezaz628/ai-pr-reviewer/pull/1")
     assert repo == "Mdezaz628/ai-pr-reviewer"
     assert pr_num == 1
+    assert parse_repo_identifier("https://github.com/Mdezaz628/ai-pr-reviewer") == "Mdezaz628/ai-pr-reviewer"
+
+
+def test_architecture_analyzer() -> None:
+    class FakeGH:
+        def fetch_repo_tree(self, repo: str, max_paths: int = 200):
+            return ["src/api.py", "README.md"]
+
+        def fetch_file_text(self, repo: str, path: str, max_chars: int = 4000):
+            return "# Demo Repo"
+
+    class FakeArchLLM:
+        def generate_structured(self, system_prompt, user_prompt, response_model):
+            return ArchitectureAnalysis(
+                repo="acme/demo",
+                overview="FastAPI service",
+                tech_stack=["Python", "FastAPI"],
+                mermaid_diagram='flowchart TD\n  A["API"] --> B["DB"]',
+                modules=[ArchitectureModule(name="API", path="src/api.py", role="HTTP server")],
+                recommendations=["Add rate limiting."],
+            )
+
+    res = analyze_repo_architecture(repo="acme/demo", llm=FakeArchLLM(), gh=FakeGH())
+    assert res.repo == "acme/demo"
+    assert res.mermaid_diagram.startswith("flowchart TD")
+    assert len(res.recommendations) == 1
