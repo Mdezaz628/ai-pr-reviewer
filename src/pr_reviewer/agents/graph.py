@@ -1,0 +1,227 @@
+"""LangGraph 3-agent workflow: Context Retriever -> Bug/Security Auditor -> Reviewer."""
+
+from __future__ import annotations
+
+import re
+from typing import TypedDict
+
+from langgraph.graph import END, START, StateGraph
+from pydantic import BaseModel, Field
+
+from pr_reviewer.agents.llm import LLMClient
+from pr_reviewer.indexing.qdrant_store import QdrantCodeStore
+from pr_reviewer.models import (
+    AuditFinding,
+    DiffFile,
+    RetrievedContext,
+    ReviewComment,
+    ReviewResult,
+)
+
+SYMBOL_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]{2,})\b")
+
+AUDITOR_SYSTEM_PROMPT = """You are a senior Staff Security & Reliability Engineer reviewing a GitHub Pull Request.
+Your ONLY job is to find REAL bugs, security vulnerabilities, data-loss risks, concurrency issues, or broken edge cases.
+
+Rules:
+- NEVER report style nitpicks, formatting, naming preferences, missing docstrings, or speculative micro-optimizations.
+- Only report issues that have concrete evidence in the diff and retrieved codebase context.
+- Every finding MUST reference an exact `file_path` and `line` number from the changed files.
+- Assign confidence between 0.0 and 1.0 (only use >= 0.75 when you are certain it is a real bug or security flaw).
+"""
+
+REVIEWER_SYSTEM_PROMPT = """You are a Principal Engineer acting as the final PR Review Critic.
+You receive raw findings from the Bug & Security Auditor.
+
+Rules:
+- Drop any finding that is a false positive, nitpick, style suggestion, or lacks concrete impact.
+- Keep only high-signal, actionable findings (confidence >= 0.65).
+- Rewrite each kept comment into a concise, constructive GitHub PR review comment with a clear fix.
+- Write a crisp 2-3 sentence PR summary highlighting overall risk and key findings (or confirming the PR looks clean).
+"""
+
+
+class AuditOutput(BaseModel):
+    """Structured output schema for the Bug & Security Auditor agent."""
+
+    findings: list[AuditFinding] = Field(default_factory=list)
+
+
+class CriticOutput(BaseModel):
+    """Structured output schema for the Reviewer Critic agent."""
+
+    summary: str
+    comments: list[ReviewComment] = Field(default_factory=list)
+
+
+class ReviewGraphState(TypedDict):
+    """Shared state passed across the 3 LangGraph nodes."""
+
+    repo: str
+    pr_number: int | None
+    pr_title: str
+    pr_description: str
+    diff_files: list[DiffFile]
+    retrieved_contexts: list[RetrievedContext]
+    audit_findings: list[AuditFinding]
+    final_comments: list[ReviewComment]
+    summary: str
+
+
+def _build_queries_for_diff(diff_files: list[DiffFile], max_queries: int = 8) -> list[str]:
+    """Extract focused semantic search queries from changed file paths and added symbols."""
+    queries: list[str] = []
+    for df in diff_files:
+        added_preview = "\n".join(line for _, line in df.added_lines[:15])
+        symbols = list(dict.fromkeys(SYMBOL_RE.findall(added_preview)))[:8]
+        query = f"file {df.file_path} symbols {' '.join(symbols)}".strip()
+        if query:
+            queries.append(query)
+        if len(queries) >= max_queries:
+            break
+    return queries
+
+
+def _format_diff_for_prompt(diff_files: list[DiffFile]) -> str:
+    """Format DiffFiles with explicit line numbers for LLM analysis."""
+    sections: list[str] = []
+    for df in diff_files:
+        added_str = "\n".join(f"L{ln}: {txt}" for ln, txt in df.added_lines[:120])
+        sections.append(
+            f"### File: {df.file_path} (status: {df.status})\n"
+            f"```diff\n{df.patch[:4000]}\n```\n"
+            f"Added/Modified Lines:\n{added_str or '(none)'}"
+        )
+    return "\n\n".join(sections)
+
+
+def _format_context_for_prompt(contexts: list[RetrievedContext]) -> str:
+    """Format Qdrant retrieved contexts for the Auditor agent."""
+    if not contexts:
+        return "No additional codebase context retrieved."
+    blocks: list[str] = []
+    for ctx in contexts:
+        blocks.append(
+            f"- {ctx.file_path}:{ctx.start_line}-{ctx.end_line} "
+            f"[{ctx.symbol_name}] (score={ctx.score:.2f})\n```\n{ctx.content[:1500]}\n```"
+        )
+    return "\n\n".join(blocks)
+
+
+def build_review_graph(
+    llm: LLMClient,
+    code_store: QdrantCodeStore | None = None,
+):
+    """Compile and return the 3-agent LangGraph PR review pipeline."""
+
+    def context_retriever(state: ReviewGraphState) -> dict:
+        if code_store is None or not state["diff_files"]:
+            return {"retrieved_contexts": []}
+
+        queries = _build_queries_for_diff(state["diff_files"])
+        seen: set[tuple[str, int]] = set()
+        contexts: list[RetrievedContext] = []
+
+        for q in queries:
+            hits = code_store.search(query=q, repo=state["repo"], limit=3)
+            for hit in hits:
+                key = (hit.file_path, hit.start_line)
+                if key not in seen:
+                    seen.add(key)
+                    contexts.append(hit)
+
+        return {"retrieved_contexts": contexts[:10]}
+
+    def bug_security_auditor(state: ReviewGraphState) -> dict:
+        if not state["diff_files"]:
+            return {"audit_findings": []}
+
+        user_prompt = (
+            f"Repository: {state['repo']}\n"
+            f"PR Title: {state['pr_title']}\n"
+            f"PR Description: {state['pr_description'] or 'N/A'}\n\n"
+            f"## Changed Files & Diff\n{_format_diff_for_prompt(state['diff_files'])}\n\n"
+            f"## Retrieved Codebase Context (Qdrant)\n"
+            f"{_format_context_for_prompt(state['retrieved_contexts'])}"
+        )
+        result = llm.generate_structured(
+            system_prompt=AUDITOR_SYSTEM_PROMPT,
+            user_prompt=user_prompt,
+            response_model=AuditOutput,
+        )
+        return {"audit_findings": result.findings}
+
+    def reviewer_critic(state: ReviewGraphState) -> dict:
+        findings = [f for f in state["audit_findings"] if f.confidence >= 0.65]
+        if not findings:
+            return {
+                "summary": "Automated multi-agent review completed: no critical bugs or security issues detected in this diff.",
+                "final_comments": [],
+            }
+
+        changed_paths = {df.file_path for df in state["diff_files"]}
+        findings_json = "\n".join(f.model_dump_json() for f in findings)
+        user_prompt = (
+            f"Repository: {state['repo']}\n"
+            f"PR Title: {state['pr_title']}\n"
+            f"Changed files: {sorted(changed_paths)}\n\n"
+            f"Candidate Findings:\n{findings_json}"
+        )
+        result = llm.generate_structured(
+            system_prompt=REVIEWER_SYSTEM_PROMPT,
+            user_prompt=user_prompt,
+            response_model=CriticOutput,
+        )
+
+        # Ensure comments only target files actually present in the PR diff
+        valid_comments = [
+            c for c in result.comments if not changed_paths or c.file_path in changed_paths
+        ]
+        return {
+            "summary": result.summary,
+            "final_comments": valid_comments,
+        }
+
+    graph = StateGraph(ReviewGraphState)
+    graph.add_node("context_retriever", context_retriever)
+    graph.add_node("bug_security_auditor", bug_security_auditor)
+    graph.add_node("reviewer_critic", reviewer_critic)
+
+    graph.add_edge(START, "context_retriever")
+    graph.add_edge("context_retriever", "bug_security_auditor")
+    graph.add_edge("bug_security_auditor", "reviewer_critic")
+    graph.add_edge("reviewer_critic", END)
+
+    return graph.compile()
+
+
+def run_pr_review(
+    repo: str,
+    diff_files: list[DiffFile],
+    llm: LLMClient,
+    code_store: QdrantCodeStore | None = None,
+    pr_number: int | None = None,
+    pr_title: str = "",
+    pr_description: str = "",
+) -> ReviewResult:
+    """Execute the 3-agent LangGraph pipeline and return a ReviewResult."""
+    app = build_review_graph(llm=llm, code_store=code_store)
+    initial_state: ReviewGraphState = {
+        "repo": repo,
+        "pr_number": pr_number,
+        "pr_title": pr_title,
+        "pr_description": pr_description,
+        "diff_files": diff_files,
+        "retrieved_contexts": [],
+        "audit_findings": [],
+        "final_comments": [],
+        "summary": "",
+    }
+    final_state = app.invoke(initial_state)
+    return ReviewResult(
+        repo=repo,
+        pr_number=pr_number,
+        summary=final_state["summary"],
+        comments=final_state["final_comments"],
+        retrieved_contexts=len(final_state["retrieved_contexts"]),
+    )
