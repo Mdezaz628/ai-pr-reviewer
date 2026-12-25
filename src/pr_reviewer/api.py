@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
+import re
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
 from pr_reviewer.agents.diff_parser import parse_unified_diff
@@ -15,6 +17,9 @@ from pr_reviewer.indexing.chunker import chunk_directory
 from pr_reviewer.indexing.embeddings import GeminiEmbedder
 from pr_reviewer.indexing.qdrant_store import QdrantCodeStore
 from pr_reviewer.models import ReviewResult
+from pr_reviewer.ui import INDEX_HTML
+
+PR_URL_RE = re.compile(r"github\.com/([^/]+/[^/]+)/pull/(\d+)")
 
 logger = logging.getLogger(__name__)
 
@@ -42,12 +47,21 @@ class IndexResponse(BaseModel):
 class ManualReviewRequest(BaseModel):
     """Request body for manually triggering a PR or raw diff review."""
 
-    repo: str
+    repo: str = ""
     pr_number: int | None = None
+    pr_url: str | None = None
     pr_title: str = ""
     pr_description: str = ""
     diff: str | None = None
     post_to_github: bool = False
+
+
+def parse_pr_url(pr_url: str) -> tuple[str, int]:
+    """Extract (owner/repo, pr_number) from a GitHub Pull Request URL."""
+    match = PR_URL_RE.search(pr_url)
+    if not match:
+        raise HTTPException(status_code=400, detail="Invalid GitHub PR URL. Expected https://github.com/owner/repo/pull/123")
+    return match.group(1), int(match.group(2))
 
 
 def _build_code_store(settings: Settings) -> QdrantCodeStore | None:
@@ -99,6 +113,12 @@ def _process_pr_review(
         logger.exception("Failed to process PR review for %s#%s", repo, pr_number)
 
 
+@app.get("/", response_class=HTMLResponse)
+def home() -> HTMLResponse:
+    """Serve the 1-click Web UI."""
+    return HTMLResponse(content=INDEX_HTML)
+
+
 @app.get("/health")
 def health() -> dict:
     """Basic health check endpoint."""
@@ -131,6 +151,11 @@ def review_pr(req: ManualReviewRequest) -> ReviewResult:
     if not settings.gemini_api_key:
         raise HTTPException(status_code=400, detail="GEMINI_API_KEY is required to run review.")
 
+    repo = req.repo
+    pr_number = req.pr_number
+    if req.pr_url:
+        repo, pr_number = parse_pr_url(req.pr_url)
+
     gh = GitHubClient(token=settings.github_token)
     commit_id: str | None = None
     pr_title = req.pr_title
@@ -138,29 +163,29 @@ def review_pr(req: ManualReviewRequest) -> ReviewResult:
 
     if req.diff:
         diff_files = parse_unified_diff(req.diff)
-    elif req.pr_number is not None:
-        meta = gh.fetch_pr_metadata(repo=req.repo, pr_number=req.pr_number)
+    elif pr_number is not None and repo:
+        meta = gh.fetch_pr_metadata(repo=repo, pr_number=pr_number)
         pr_title = pr_title or meta.get("title", "")
         pr_description = pr_description or (meta.get("body") or "")
         commit_id = (meta.get("head") or {}).get("sha")
-        diff_files = gh.fetch_pr_files(repo=req.repo, pr_number=req.pr_number)
+        diff_files = gh.fetch_pr_files(repo=repo, pr_number=pr_number)
     else:
-        raise HTTPException(status_code=400, detail="Provide either 'diff' or 'pr_number'.")
+        raise HTTPException(status_code=400, detail="Provide 'pr_url', 'diff', or both 'repo' and 'pr_number'.")
 
     llm = GeminiLLMClient(api_key=settings.gemini_api_key, model=settings.gemini_model)
     store = _build_code_store(settings)
     result = run_pr_review(
-        repo=req.repo,
+        repo=repo or "manual/diff",
         diff_files=diff_files,
         llm=llm,
         code_store=store,
-        pr_number=req.pr_number,
+        pr_number=pr_number,
         pr_title=pr_title,
         pr_description=pr_description,
     )
 
-    if req.post_to_github and req.pr_number is not None:
-        gh.post_pr_review(repo=req.repo, pr_number=req.pr_number, review=result, commit_id=commit_id)
+    if req.post_to_github and pr_number is not None and repo:
+        gh.post_pr_review(repo=repo, pr_number=pr_number, review=result, commit_id=commit_id)
 
     return result
 

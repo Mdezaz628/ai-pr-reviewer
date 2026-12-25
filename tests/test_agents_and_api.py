@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from pr_reviewer.agents.diff_parser import parse_unified_diff
 from pr_reviewer.agents.graph import AuditOutput, CriticOutput, run_pr_review
-from pr_reviewer.api import app
+from pr_reviewer.api import app, parse_pr_url
 from pr_reviewer.config import get_settings
 from pr_reviewer.github.client import verify_webhook_signature
 from pr_reviewer.models import AuditFinding, ReviewComment, Severity
@@ -129,5 +129,15 @@ def test_fastapi_health_and_webhook_ping(monkeypatch) -> None:
         )
         assert ping_resp.status_code == 200
         assert ping_resp.json()["status"] == "pong"
+
+        home_resp = client.get("/")
+        assert home_resp.status_code == 200
+        assert "Autonomous Multi-Agent PR Reviewer" in home_resp.text
     finally:
         get_settings.cache_clear()
+
+
+def test_parse_pr_url() -> None:
+    repo, pr_num = parse_pr_url("https://github.com/Mdezaz628/ai-pr-reviewer/pull/1")
+    assert repo == "Mdezaz628/ai-pr-reviewer"
+    assert pr_num == 1
