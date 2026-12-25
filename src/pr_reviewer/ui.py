@@ -266,7 +266,10 @@ INDEX_HTML = """<!DOCTYPE html>
             <h2 style="margin:0;">Review Result</h2>
             <span id="qualityBadge" class="score-pill">Score: 8/10</span>
           </div>
-          <button class="btn-ghost" type="button" onclick="downloadMarkdownReport()">Download .md Report</button>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button id="viewArchShortcutBtn" class="btn-ghost hidden" type="button" onclick="switchView('arch')">View Architecture Diagram</button>
+            <button class="btn-ghost" type="button" onclick="downloadMarkdownReport()">Download .md Report</button>
+          </div>
         </div>
         <p id="summaryText" style="margin-top:12px;"></p>
 
@@ -326,6 +329,17 @@ INDEX_HTML = """<!DOCTYPE html>
       document.getElementById('view-arch').classList.toggle('hidden', view !== 'arch');
       document.getElementById('navReview').classList.toggle('active', view === 'review');
       document.getElementById('navArch').classList.toggle('active', view === 'arch');
+
+      if (view === 'arch') {
+        const archInput = document.getElementById('archRepoUrl');
+        const prVal = document.getElementById('prUrl').value.trim();
+        if (!archInput.value.trim()) {
+          archInput.value = prVal || 'https://github.com/Mdezaz628/ai-pr-reviewer';
+        }
+        if (document.getElementById('archResultCard').classList.contains('hidden')) {
+          runArchitecture();
+        }
+      }
     }
 
     function switchMode(next) {
@@ -401,7 +415,12 @@ INDEX_HTML = """<!DOCTYPE html>
 
       btn.disabled = true;
       btn.textContent = 'Analyzing with 3 AI Agents...';
+      document.getElementById('viewArchShortcutBtn').classList.add('hidden');
       try {
+        if (mode === 'pr' && payload.pr_url) {
+          document.getElementById('archRepoUrl').value = payload.pr_url;
+          runArchitecture();
+        }
         const res = await fetch('/review', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -455,6 +474,9 @@ INDEX_HTML = """<!DOCTYPE html>
           recList.appendChild(li);
         });
 
+        if (mode === 'pr') {
+          document.getElementById('viewArchShortcutBtn').classList.remove('hidden');
+        }
         resultCard.classList.remove('hidden');
       } catch (err) {
         status.textContent = 'Error: ' + err.message;
