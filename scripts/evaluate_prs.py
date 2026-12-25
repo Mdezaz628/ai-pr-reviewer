@@ -6,6 +6,9 @@ import argparse
 import os
 import sys
 from pathlib import Path
+from dotenv import load_dotenv
+
+load_dotenv()
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -101,7 +104,10 @@ def main() -> None:
         api_key = os.getenv("GEMINI_API_KEY", "")
         if not api_key:
             raise SystemExit("GEMINI_API_KEY environment variable is required for --live mode.")
-        llm = GeminiLLMClient(api_key=api_key)
+        llm = GeminiLLMClient(
+            api_key=api_key,
+            model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
+        )
     else:
         llm = OfflineMockLLM()
 

@@ -19,7 +19,7 @@ class Embedder(Protocol):
 class GeminiEmbedder:
     """Google Gemini embedding client using google-genai."""
 
-    def __init__(self, api_key: str, model: str = "text-embedding-004", dimension: int = 768) -> None:
+    def __init__(self, api_key: str, model: str = "gemini-embedding-001", dimension: int = 3072) -> None:
         if not api_key:
             raise ValueError("GEMINI_API_KEY is required for GeminiEmbedder.")
         self.client = genai.Client(api_key=api_key)

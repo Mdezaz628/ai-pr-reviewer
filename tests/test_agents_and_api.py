@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from pr_reviewer.agents.diff_parser import parse_unified_diff
 from pr_reviewer.agents.graph import AuditOutput, CriticOutput, run_pr_review
 from pr_reviewer.api import app
+from pr_reviewer.config import get_settings
 from pr_reviewer.github.client import verify_webhook_signature
 from pr_reviewer.models import AuditFinding, ReviewComment, Severity
 
@@ -110,16 +111,23 @@ def test_webhook_signature_verification() -> None:
     assert verify_webhook_signature(payload, None, secret) is False
 
 
-def test_fastapi_health_and_webhook_ping() -> None:
-    client = TestClient(app)
-    resp = client.get("/health")
-    assert resp.status_code == 200
-    assert resp.json()["status"] == "ok"
+def test_fastapi_health_and_webhook_ping(monkeypatch) -> None:
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+    get_settings.cache_clear()
+    try:
+        client = TestClient(app)
+        resp = client.get("/health")
+        assert resp.status_code == 200
+        assert resp.json()["status"] == "ok"
 
-    ping_resp = client.post(
-        "/webhook",
-        headers={"X-GitHub-Event": "ping"},
-        content=json.dumps({"zen": "Keep it logically awesome."}),
-    )
-    assert ping_resp.status_code == 200
-    assert ping_resp.json()["status"] == "pong"
+        body = json.dumps({"zen": "Keep it logically awesome."}).encode("utf-8")
+        sig = "sha256=" + hmac.new(b"test-secret", body, hashlib.sha256).hexdigest()
+        ping_resp = client.post(
+            "/webhook",
+            headers={"X-GitHub-Event": "ping", "X-Hub-Signature-256": sig},
+            content=body,
+        )
+        assert ping_resp.status_code == 200
+        assert ping_resp.json()["status"] == "pong"
+    finally:
+        get_settings.cache_clear()
