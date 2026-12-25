@@ -313,7 +313,9 @@ INDEX_HTML = """<!DOCTYPE html>
   </main>
 
   <script>
-    mermaid.initialize({ startOnLoad: false, theme: 'dark', securityLevel: 'loose' });
+    if (typeof mermaid !== 'undefined') {
+      mermaid.initialize({ startOnLoad: false, theme: 'dark', securityLevel: 'loose' });
+    }
 
     let mode = 'pr';
     let lastReviewData = null;
@@ -347,7 +349,7 @@ INDEX_HTML = """<!DOCTYPE html>
         '+++ b/app.py',
         '@@ -10,2 +10,3 @@ def login(db, username, password):',
         '-    return db.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()',
-        '+    return db.execute(f"SELECT * FROM users WHERE username = \'{username}\'").fetchone()'
+        '+    return db.execute(f"SELECT * FROM users WHERE username = \\'{username}\\'").fetchone()'
       ].join('\\n');
     }
 
